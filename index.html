@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Triple Lock: Image Password Authentication Build By M.Adeeb Ali Softwear Developer</title>
+<meta name="claude:search" content="A three level image password authentication demo. Register and sign in using an ordered picture sequence, secret click points on a scene, and a rotating picture dial. Dark theme with lime accents, also called a graphical password system.">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0d1117;--panel:#161d27;--line:#2b3646;--text:#e8eef6;--mute:#93a1b5;--lime:#b9ff66;--bad:#ff7a85;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--text);font:15px/1.6 Inter,system-ui,sans-serif;padding:24px 16px}
+main{max-width:640px;margin:auto;display:grid;gap:16px}
+h1,h2{font-family:'Space Grotesk',system-ui,sans-serif;line-height:1.2}
+h1{font-size:clamp(2rem,8vw,3rem)} h2{font-size:1.35rem}
+p,small{color:var(--mute)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px;display:grid;gap:14px}
+button,input{font:inherit;color:inherit;border-radius:10px;border:1px solid var(--line);background:var(--bg);padding:10px 16px}
+button{cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+.primary{background:var(--lime);border-color:var(--lime);color:#0d1117;font-weight:600}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.end{justify-content:space-between}
+.tabs button[aria-pressed=true]{border-color:var(--lime);color:var(--lime)}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;list-style:none;padding:0}
+.steps li{border-top:4px solid var(--line);padding-top:6px;font-size:13px;color:var(--mute)}
+.steps .on{border-color:var(--lime);color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.tile{position:relative;font-size:clamp(1.7rem,8vw,2.6rem);aspect-ratio:1;padding:0}
+.tile[data-n]{border:2px solid var(--lime)}
+.tile[data-n]::after{content:attr(data-n);position:absolute;top:4px;right:6px;font:600 12px Inter;color:var(--lime)}
+svg.scene{width:100%;border-radius:12px;cursor:crosshair;display:block;touch-action:manipulation}
+.dial{position:relative;width:min(100%,330px);aspect-ratio:1;margin:auto;container-type:inline-size}
+.ring{position:absolute;border:1px solid var(--line);border-radius:50%;background:var(--bg)}
+.sym{position:absolute;left:50%;top:50%;translate:-50% -50%;font-size:6cqw;line-height:1;transition:transform .25s}
+.marker{position:absolute;left:50%;top:-6px;translate:-50%;width:11cqw;height:45%;border:2px solid var(--lime);border-radius:99px;pointer-events:none}
+#msg{min-height:1.6em;color:var(--lime)} #msg.bad{color:var(--bad)}
+ul.log{list-style:none;padding:0;font-size:13px;color:var(--mute)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Triple Lock Build By M.Adeeb Ali Softwear Developer</h1>
+  <p>Sign in with pictures you remember, across three levels.</p>
+</header>
+<section class="card" id="app" aria-live="polite"></section>
+<p id="msg" role="status"></p>
+<small>Demonstration only: accounts stay in this browser. A real system must verify passwords and enforce lockouts on a server.</small>
+</main>
+
+<script type="module">
+const $ = s => document.querySelector(s);
+const app = $('#app');
+const PICS = ['🦊','🐼','🦁','🐙','🌵','🍄','🚀','⚓','🎸','🎩','🔑','🍉','⛵','🦋','🌙','🎲'];
+const RINGS = [
+  ['🍎','🍋','🍇','🍓','🥝','🍒','🍍','🥥','🍑','🍐','🥕','🌽'],
+  ['🐶','🐱','🐭','🐰','🐻','🐨','🐯','🐮','🐷','🐸','🐵','🐔'],
+  ['⭐','🔥','💧','⚡','❄️','🌈','🍀','🌸','🌍','☂️','💎','🔔']
+];
+const NAMES = ['Pictures','Click points','Picture dial'];
+const RADIUS = 20, MAX_TRIES = 3, LOCK_MS = 30000;
+
+/* Storage with an in-memory fallback */
+let db = {users:{}, log:[]};
+try { db = JSON.parse(localStorage.getItem('tripleLock')) ?? db; } catch {}
+const save = () => { try { localStorage.setItem('tripleLock', JSON.stringify(db)); } catch {} };
+const say = (text, bad = false) => { $('#msg').textContent = text; $('#msg').className = bad ? 'bad' : ''; };
+const record = text => { db.log = [`${new Date().toLocaleString()}: ${text}`, ...db.log].slice(0, 5); save(); };
+
+/* Crypto: salted PBKDF2 */
+const hex = buf => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2,'0')).join('');
+async function hash(secret, salt) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), 'PBKDF2', false, ['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt:enc.encode(salt), iterations:210000}, key, 256));
+}
+
+/* Centered discretization: a click within RADIUS maps to the same cell, so points can be hashed */
+const mod = (n, m) => ((n % m) + m) % m;
+const offsetsFor = pts => pts.map(p => p.map(v => mod(v - RADIUS, RADIUS * 2)));
+const serialize = (s, offs) => JSON.stringify([
+  s.pics,
+  s.points.map((p, i) => p.map((v, a) => Math.floor((v - offs[i][a]) / (RADIUS * 2)))),
+  s.dial
+]);
+
+let S;
+const userKey = name => 'u:' + name;
+
+function home(mode = 'login') {
+  S = {mode, level:0, pics:[], points:[], dial:[0,0,0], name:''};
+  app.innerHTML = `
+    <div class="row tabs">
+      <button data-m="login" aria-pressed="${mode==='login'}">Sign in</button>
+      <button data-m="register" aria-pressed="${mode==='register'}">Create account</button>
+    </div>
+    <h2>${mode==='login' ? 'Welcome back' : 'Set up your three locks'}</h2>
+    <form class="row">
+      <input id="user" placeholder="Username" autocomplete="username" required pattern="[A-Za-z0-9_]{3,20}" title="3 to 20 letters, numbers or underscores" aria-label="Username">
+      <button class="primary">Continue</button>
+    </form>
+    ${db.log.length ? '<ul class="log"></ul>' : ''}`;
+  db.log.forEach(t => app.querySelector('.log').append(Object.assign(document.createElement('li'), {textContent:t})));
+  app.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { say(''); home(b.dataset.m); });
+  app.querySelector('form').onsubmit = e => {
+    e.preventDefault();
+    S.name = $('#user').value.toLowerCase();
+    const user = db.users[userKey(S.name)];
+    if (mode === 'register' && user) return say('That username is taken. Choose another one.', true);
+    if (locked(user)) return;
+    say(''); level();
+  };
+}
+
+function locked(user) {
+  const left = Math.ceil(((user?.until ?? 0) - Date.now()) / 1000);
+  if (left > 0) say(`Account locked. Try again in ${left} seconds.`, true);
+  return left > 0;
+}
+
+function level() {
+  const reg = S.mode === 'register';
+  const help = [
+    reg ? 'Choose 4 pictures. Remember their order.' : 'Choose your 4 pictures in order.',
+    reg ? 'Click 3 spots you will remember, in order.' : 'Click your 3 spots in order.',
+    reg ? 'Turn each ring so your secret picture sits in the green marker.' : 'Turn each ring to your secret pictures.'
+  ];
+  app.innerHTML = `
+    <ol class="steps">${NAMES.map((n,i) => `<li class="${i<=S.level?'on':''}">Level ${i+1}: ${n}</li>`).join('')}</ol>
+    <h2>${help[S.level]}</h2>
+    <div id="stage"></div>
+    <div class="row end">
+      <button id="cancel">Cancel</button>
+      <div class="row">
+        ${S.level < 2 ? '<button id="clear">Clear</button>' : ''}
+        <button class="primary" id="next">${S.level < 2 ? 'Next level' : reg ? 'Create account' : 'Sign in'}</button>
+      </div>
+    </div>`;
+  $('#cancel').onclick = () => { say(''); home(S.mode); };
+  if ($('#clear')) $('#clear').onclick = () => { S[S.level ? 'points' : 'pics'] = []; level(); };
+  $('#next').onclick = () => { if (S.level < 2) { S.level++; level(); } else finish(); };
+  [pictures, clicks, dial][S.level]();
+}
+
+function pictures() {
+  const order = [...PICS].sort(() => Math.random() - .5);
+  $('#stage').innerHTML = `<div class="grid">${order.map(p => `<button class="tile" aria-label="${p}">${p}</button>`).join('')}</div>`;
+  const tiles = app.querySelectorAll('.tile');
+  const paint = () => {
+    tiles.forEach(t => { const i = S.pics.indexOf(t.textContent); i < 0 ? delete t.dataset.n : t.dataset.n = i + 1; });
+    $('#next').disabled = S.pics.length !== 4;
+  };
+  tiles.forEach(t => t.onclick = () => {
+    if (S.pics.length < 4 && !S.pics.includes(t.textContent)) S.pics.push(t.textContent);
+    paint();
+  });
+  paint();
+}
+
+function clicks() {
+  const windows = [0,1,2].map(i => `<rect x="${92+i*30}" y="270" width="18" height="18" fill="#ffe08a"/>`).join('');
+  $('#stage').innerHTML = `
+  <svg class="scene" viewBox="0 0 600 400" tabindex="0" role="application" aria-label="Scene. Click, or move with arrow keys and press Enter.">
+    <rect width="600" height="400" fill="#7cc4e8"/><circle cx="505" cy="65" r="34" fill="#ffd34d"/>
+    <path d="M0 260L130 110L240 240L350 90L520 260Z" fill="#5b6f8f"/><path d="M350 90l-32 39 22-7 14 12 26-13ZM130 110l-27 31 29-9 24 11Z" fill="#fff"/>
+    <rect y="245" width="600" height="155" fill="#5a9b55"/><ellipse cx="420" cy="335" rx="150" ry="48" fill="#3479b7"/>
+    <path d="M70 255l70-48 70 48Z" fill="#b8433a"/><rect x="82" y="255" width="116" height="80" fill="#e8d3b0"/>${windows}<rect x="126" y="298" width="28" height="37" fill="#6b4226"/>
+    <path d="M400 325h75l-15 20h-45ZM437 270v52h35Z" fill="#fff"/>
+    <rect x="262" y="250" width="14" height="60" fill="#6b4226"/><circle cx="269" cy="232" r="38" fill="#2f6b3a"/><circle cx="256" cy="224" r="6" fill="#e5484d"/><circle cx="284" cy="240" r="6" fill="#e5484d"/>
+    <ellipse cx="230" cy="75" rx="27" ry="33" fill="#e5484d"/><path d="M215 103l8 25M245 103l-8 25" stroke="#333"/><rect x="220" y="126" width="20" height="14" fill="#8a5a2b"/>
+    <path d="M420 130q10-10 20 0q10-10 20 0M465 160q8-8 16 0q8-8 16 0" fill="none" stroke="#1d2733" stroke-width="3"/>
+    <path d="M555 215v100" stroke="#333" stroke-width="5"/><path d="M555 215h38l-10 13 10 13h-38Z" fill="#a855f7"/>
+    <g id="dots"></g>
+  </svg>
+  <small id="count"></small>`;
+  const svg = $('.scene'), cursor = [300,200];
+  let keyboard = false;
+  const paint = () => {
+    $('#dots').innerHTML = S.points.map(([x,y],i) => `<circle cx="${x}" cy="${y}" r="13" fill="#0d1117" stroke="#b9ff66" stroke-width="3"/><text x="${x}" y="${y+5}" text-anchor="middle" fill="#fff" font-size="14">${i+1}</text>`).join('')
+      + (keyboard ? `<circle cx="${cursor[0]}" cy="${cursor[1]}" r="${RADIUS}" fill="none" stroke="#000" stroke-width="3"/>` : '');
+    $('#count').textContent = `${S.points.length} of 3 spots chosen. Each click allows a small margin.`;
+    $('#next').disabled = S.points.length !== 3;
+  };
+  const add = (x, y) => { if (S.points.length < 3) S.points.push([Math.round(x), Math.round(y)]); paint(); };
+  svg.onpointerup = e => {
+    const r = svg.getBoundingClientRect();
+    keyboard = false;
+    add((e.clientX - r.left) * 600 / r.width, (e.clientY - r.top) * 400 / r.height);
+  };
+  svg.onkeydown = e => {
+    const move = {ArrowLeft:[-10,0], ArrowRight:[10,0], ArrowUp:[0,-10], ArrowDown:[0,10]}[e.key];
+    if (!move && e.key !== 'Enter') return;
+    e.preventDefault(); keyboard = true;
+    if (!move) return add(...cursor);
+    cursor[0] = Math.min(600, Math.max(0, cursor[0] + move[0]));
+    cursor[1] = Math.min(400, Math.max(0, cursor[1] + move[1]));
+    paint();
+  };
+  paint();
+}
+
+function dial() {
+  const inset = [0, 15, 30], radius = [43, 28, 13];
+  S.dial = RINGS.map(() => Math.random() * 12 | 0);
+  $('#stage').innerHTML = `
+    <div class="dial">${RINGS.map((r,i) => `<div class="ring" style="inset:${inset[i]}%">${r.map(s => `<span class="sym">${s}</span>`).join('')}</div>`).join('')}<div class="marker"></div></div>
+    ${RINGS.map((_,i) => `<div class="row end"><button data-r="${i}" data-d="-1" aria-label="Turn ring ${i+1} left">↺</button><span>${['Outer','Middle','Inner'][i]} ring: <b></b></span><button data-r="${i}" data-d="1" aria-label="Turn ring ${i+1} right">↻</button></div>`).join('')}`;
+  const turns = S.dial.map(v => -v);
+  const paint = () => app.querySelectorAll('.ring').forEach((ring, i) => {
+    [...ring.children].forEach((el, j) => {
+      const a = (j + turns[i]) * 30;
+      el.style.transform = `rotate(${a}deg) translateY(${-radius[i]}cqw) rotate(${-a}deg)`;
+    });
+    S.dial[i] = mod(-turns[i], 12);
+    app.querySelectorAll('b')[i].textContent = RINGS[i][S.dial[i]];
+  });
+  app.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { turns[b.dataset.r] += +b.dataset.d; paint(); });
+  paint();
+}
+
+/* All levels are checked together, so a failure never reveals which level was wrong */
+async function finish() {
+  const btn = $('#next'), session = S;
+  btn.disabled = true; btn.textContent = 'Checking…';
+  try {
+    const key = userKey(S.name), user = db.users[key];
+    if (S.mode === 'register') {
+      const salt = hex(crypto.getRandomValues(new Uint8Array(16))), offsets = offsetsFor(S.points);
+      const digest = await hash(serialize(S, offsets), salt);
+      if (session !== S) return;
+      db.users[key] = {salt, offsets, digest, fails:0, until:0};
+      record(`${S.name} created an account`);
+      home('login'); return say('Account created. Sign in to test your three locks.');
+    }
+    if (locked(user)) return home();
+    const digest = await hash(serialize(S, user?.offsets ?? [[0,0],[0,0],[0,0]]), user?.salt ?? 'no-such-user');
+    if (session !== S) return;
+    if (user && digest === user.digest) {
+      user.fails = 0; record(`${S.name} signed in`); say('All three levels passed.');
+      app.innerHTML = '<h2></h2><p>You are signed in.</p><button class="primary">Sign out</button>';
+      app.querySelector('h2').textContent = `Welcome, ${S.name}`;
+      app.querySelector('button').onclick = () => { say(''); home(); };
+      return;
+    }
+    let note = 'Username or image password is incorrect.';
+    if (user && ++user.fails >= MAX_TRIES) {
+      user.fails = 0; user.until = Date.now() + LOCK_MS;
+      note = 'Too many attempts. Account locked for 30 seconds.';
+    }
+    record(`Failed sign-in for ${S.name}`);
+    home(); say(note, true);
+  } catch {
+    say('Secure hashing is unavailable. Open this page over HTTPS or on localhost.', true);
+    btn.disabled = false; btn.textContent = 'Try again';
+  }
+}
+
+home();
+</script>
+</body>
+</html>
